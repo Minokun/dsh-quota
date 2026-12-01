@@ -24,7 +24,7 @@ const KEYS: LocaleKey[] = [
   'session.card.billingTitle', 'session.card.toggle', 'session.card.pending', 'session.card.empty',
   'session.card.pending.short', 'session.card.empty.short',
   'eta.span.minutes', 'eta.span.hours', 'eta.span.days',
-  'usageAlert.threshold', 'usageAlert.eta', 'usageAlert.view',
+  'usageAlert.low', 'usageAlert.exhausted', 'usageAlert.exhausted.reset', 'usageAlert.refreshed', 'usageAlert.view',
   'reset.today', 'reset.day',
   'summary.remainingPercent', 'summary.remainingCount', 'tag.weekly', 'tag.monthly',
   'keys.title', 'keys.hint', 'keys.note', 'keys.configuredTitle', 'keys.unconfiguredTitle',

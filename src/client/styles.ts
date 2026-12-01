@@ -330,8 +330,10 @@ select.dq-input { appearance: auto; cursor: pointer; }
   font-size: 12px; pointer-events: auto;
 }
 .dq-toast-text { white-space: nowrap; }
-/* 用量告警（越阈值 / 预计耗尽）toast：琥珀色左边条与登录 toast 区分。 */
+/* 用量提醒（见底 / 用完）toast：琥珀色左边条与登录 toast 区分。 */
 .dq-toast--warn { border-left: 3px solid #f5a623; }
+/* 「额度已刷新」toast 是好消息：绿色边条，不是警告。 */
+.dq-toast--ok { border-color: rgba(61, 220, 132, 0.4); border-left: 3px solid #3ddc84; }
 
 /* ── Composer 下方常驻单行窄条（conversation.composer.dock）────────────── */
 .dq-dock {

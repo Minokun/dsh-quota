@@ -62,6 +62,10 @@ export function apply(ctx: ClientContext): void {
     return () => clearInterval(t)
   }, 'dsh-quota: status poll')
 
+  // Two tabs of the same origin must not each fire the same usage toast: follow the
+  // reminder state another tab saved.
+  ctx.effect(() => controller.bindStorageSync(), 'dsh-quota: usage-alert state sync')
+
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay',
     id: 'dsh-quota',

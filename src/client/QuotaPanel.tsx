@@ -17,7 +17,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { summarizeItems, type PanelItem, type PanelProvider, type QuotaPanelFace, type QuotaPanelState } from './controller.ts'
 import { moveItem, orderProviders, providerRowOf } from './panel-order.ts'
 import { alertCount, alertLines, providerAlertCount, providerAlertLines } from './alerts.ts'
-import { formatEtaSpan, willResetBeforeEta } from './usage-alerts.ts'
+import { willResetBeforeEta, type UsageAlert } from './usage-alerts.ts'
 import { selectHeadlineWindow } from '../window-rank.ts'
 import { buildDiagnosticReport, classifyQuotaIssue, redactSecrets } from '../diagnostics.ts'
 import { resolveEntryVisibility } from './dock-logic.ts'
@@ -126,6 +126,19 @@ function resetText(iso: string | undefined, t: TFn): string {
   return sameDay
     ? t('reset.today', { time })
     : t('reset.day', { date: `${d.getMonth() + 1}/${d.getDate()}`, time })
+}
+
+/** One usage toast's copy: running low / used up (with its reset time when known) / refreshed. */
+function usageAlertText(a: UsageAlert, t: TFn): string {
+  const base = { label: a.providerLabel, item: a.itemLabel }
+  if (a.kind === 'refreshed') {
+    return t('usageAlert.refreshed', { ...base, remaining: Math.max(0, Math.min(100, Math.round(100 - (a.percent ?? 0)))) })
+  }
+  if (a.kind === 'exhausted') {
+    const reset = resetText(a.resetAt, t)
+    return reset ? t('usageAlert.exhausted.reset', { ...base, reset }) : t('usageAlert.exhausted', base)
+  }
+  return t('usageAlert.low', { ...base, percent: Math.round(a.percent ?? 0) })
 }
 
 /** 主数字格式：>=100 取整，其余一位小数（499.6 → 500，86.24 → 86.2）。 */
@@ -686,13 +699,9 @@ export function QuotaPanel(props: QuotaPanelProps) {
         </div>
       ))}
       {state.usageAlerts.map((a) => (
-        <div key={`${a.key}|${a.kind}`} className="dq-toast dq-toast--warn" role="alert">
-          <span aria-hidden="true">⚠</span>
-          <span className="dq-toast-text">
-            {a.kind === 'threshold'
-              ? t('usageAlert.threshold', { label: a.providerLabel, item: a.itemLabel, percent: Math.round(a.percent ?? 0) })
-              : t('usageAlert.eta', { label: a.providerLabel, item: a.itemLabel, eta: formatEtaSpan(a.etaMinutes ?? 0, t) })}
-          </span>
+        <div key={a.key} className={`dq-toast ${a.kind === 'refreshed' ? 'dq-toast--ok' : 'dq-toast--warn'}`} role={a.kind === 'refreshed' ? 'status' : 'alert'}>
+          <span aria-hidden="true">{a.kind === 'refreshed' ? '↻' : '⚠'}</span>
+          <span className="dq-toast-text">{usageAlertText(a, t)}</span>
           <button type="button" className="dq-btn dq-btn--primary" onClick={() => { props.toggle() }}>{t('usageAlert.view')}</button>
           <button type="button" className="dq-btn dq-btn--ghost" title={t('toast.dismiss')} onClick={() => { props.dismissUsageAlert(a.key) }}>✕</button>
         </div>

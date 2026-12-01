@@ -52,7 +52,7 @@ test('formatProviderSummary surfaces the tightest windows first when >2 windows 
   assert.match(summary, /^周 剩6%/)
 })
 
-test('imminent reset (resetAt in 8m, raw ETA 25m) suppresses etaMinutes and blocks false eta usageAlert', () => {
+test('imminent reset (resetAt in 8m, raw ETA 25m) suppresses etaMinutes and its countdown line', () => {
   const resetAt = new Date(now + 8 * MIN).toISOString()
   // Series draining ~48%/h: at 80% left=20% -> raw ETA = 25 min, but reset is in 8 min!
   const series: [number, number][] = [
@@ -63,21 +63,22 @@ test('imminent reset (resetAt in 8m, raw ETA 25m) suppresses etaMinutes and bloc
   assert.ok(insight)
   assert.equal(insight.depletesBeforeReset, false)
   assert.equal(insight.etaMinutes, undefined)
-
-  // Even if an item arrives with explicit etaMinutes: 25 and resetAt in 8m, evaluateUsageAlerts must NOT emit kind='eta'
+  // The panel hides the countdown when the reset comes first. No usage toast keys off
+  // ETA any more (toasts are: under 10% left / used up / refreshed).
+  assert.equal(willResetBeforeEta(25, resetAt, now), true)
+  assert.equal(willResetBeforeEta(25, new Date(now + 60 * MIN).toISOString(), now), false)
   const alertEval = evaluateUsageAlerts(
     [{
       id: 'codex',
       label: 'Codex',
       status: 'ok',
-      items: [{ label: '5小时窗口', percent: 88, etaMinutes: 25, resetAt }],
+      items: [{ label: '5小时窗口', percent: 88, resetAt }],
     }],
-    95,
+    85,
     createUsageAlertState(),
     now,
   )
-  assert.equal(alertEval.alerts.some((a) => a.kind === 'eta'), false)
-  assert.equal(willResetBeforeEta(25, resetAt, now), true)
+  assert.deepEqual(alertEval.alerts, [], '88% used with a 25-minute ETA is not a toast')
 })
 
 test('weekly over-pace (55% used, ETA 40h, reset in 120h) flags depletesBeforeReset = true and bilingual copy exists', () => {

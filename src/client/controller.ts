@@ -10,7 +10,7 @@ import { ackAll, deserializeAlertAckState, pruneAcks, serializeAlertAckState, ty
 import { alertIdentities, retainedUsageAckKeys } from './alerts.ts'
 import { browserLang, translate, type Lang } from './locale.ts'
 import { trendValues } from './sparkline.ts'
-import { createUsageAlertState, deserializeUsageAlertState, evaluateUsageAlerts, serializeUsageAlertState, type UsageAlert, type UsageAlertState } from './usage-alerts.ts'
+import { createUsageAlertState, deserializeUsageAlertState, evaluateUsageAlerts, mergeUsageToasts, serializeUsageAlertState, type UsageAlert, type UsageAlertState } from './usage-alerts.ts'
 import { formatProviderSummary } from '../window-rank.ts'
 import { nextDisplayMode, parseDisplayMode, type EntryDisplayMode } from './dock-logic.ts'
 
@@ -178,9 +178,9 @@ export interface QuotaPanelState {
   catalogGroups: ModelCatalogGroupLike[]
   /** 登录态失效、可一键重登的平台（悬浮球上方提醒条）。 */
   loginAlerts: Array<{ id: string; label: string }>
-  /** 用量告警（悬浮球 toast：越阈值跨越 + 预计耗尽，见 usage-alerts.ts）。 */
+  /** 用量提醒 toast（悬浮球：见底 / 用完 / 已刷新，见 usage-alerts.ts）。 */
   usageAlerts: UsageAlert[]
-  /** 用量占比告警阈值（host 下发，默认 85）。 */
+  /** 红点的用量占比阈值（host 下发，默认 85）；高于 90 时见底提醒线跟着推后。 */
   alertPercent: number
   /** 已读告警（alert key → 已读时的条件签名，见 alert-ack.ts）：命中的不再计入红点。 */
   ackedAlerts: AlertAckState
@@ -227,7 +227,7 @@ export interface QuotaPanelFace {
   loginRetry(platform: string): void
   /** Dismiss one login alert until the platform recovers and fails again. */
   dismissLogin(platform: string): void
-  /** Dismiss one usage toast until its percent climbs ≥5 points or the window resets. */
+  /** Close one usage toast. It cannot come back: the reminder was recorded when it fired (once per quota window). */
   dismissUsageAlert(key: string): void
   /** Run a one-shot connectivity probe for one platform card. */
   probe(platform: string): void
@@ -355,6 +355,23 @@ export class QuotaPanelController {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (this.store.getSnapshot().busy) return
     void this.reload()
+  }
+
+  /**
+   * Follow usage-alert state saved by another tab of the same origin: each tab keeps
+   * its own in-memory copy and otherwise only reads localStorage at boot, so two open
+   * tabs would each fire the same toast.
+   * @returns Unsubscribe.
+   */
+  bindStorageSync(): () => void {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => undefined
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key !== USAGE_ALERT_STORE_KEY || event.newValue === null) return
+      const next = deserializeUsageAlertState(event.newValue)
+      if (next !== undefined) this.usageState = next
+    }
+    window.addEventListener('storage', onStorage)
+    return () => { window.removeEventListener('storage', onStorage) }
   }
 
   /** Subscribe to one session's model selection; undefined clears back to the default-model summary. */
@@ -517,30 +534,18 @@ export class QuotaPanelController {
     this.patch({ loginAlerts: this.store.getSnapshot().loginAlerts.filter((a) => a.id !== platform) })
   }
 
-  /** Recompute the usage toasts from the latest provider rows (crossing + ETA rules). */
+  /** Recompute the usage toasts from the latest provider rows (low / exhausted / refreshed, see usage-alerts.ts). */
   private updateUsageAlerts(providers: PanelProvider[], alertPercent: number): void {
-    const snap = this.store.getSnapshot()
-    const { alerts: fired, state } = evaluateUsageAlerts(providers, alertPercent, this.usageState)
+    const now = Date.now()
+    const { alerts: fired, state } = evaluateUsageAlerts(providers, alertPercent, this.usageState, now)
     this.usageState = state
     saveUsageAlertState(this.usageState)
-    // 可见列表：本轮新触发的 + 仍在条件中的旧提醒（同 key+kind 去重），
-    // 超过 TTL 的自动收起——提醒记录已在 state.shown，不会重新弹。
-    const active = new Map(snap.usageAlerts.map((a) => [`${a.key}|${a.kind}`, a]))
-    const now = Date.now()
-    for (const a of fired) active.set(`${a.key}|${a.kind}`, { ...a, at: now })
-    const itemOf = (a: { providerId: string; itemLabel: string }): { percent?: number; etaMinutes?: number } | undefined =>
-      providers.find((p) => p.id === a.providerId && p.status === 'ok')?.items.find((i) => i.label === a.itemLabel)
-    for (const [id, a] of [...active]) {
-      const item = itemOf(a)
-      if (item === undefined) { active.delete(id); continue } // 平台失败或条目消失
-      if (a.kind === 'threshold' && (item.percent === undefined || item.percent < alertPercent)) active.delete(id)
-      if (a.kind === 'eta' && (item.etaMinutes === undefined || item.etaMinutes > 60)) active.delete(id)
-      if ((a.at ?? 0) !== 0 && now - (a.at ?? now) > ALERT_VISIBLE_MS) active.delete(id) // 自动收起
-    }
-    this.patch({ usageAlerts: [...active.values()] })
+    // 可见列表每个条目最多一条：新事件替换旧 toast，其余留到用户点 ✕ 或超时收起。
+    // 提醒在触发时就已按额度窗口记账，所以关掉、收起、上游读数横跳都不会让它重弹。
+    this.patch({ usageAlerts: mergeUsageToasts(this.store.getSnapshot().usageAlerts, fired, now) })
   }
 
-  /** Dismiss one usage toast: the window stays marked shown, so it cannot re-fire. */
+  /** Close one usage toast: the reminder is already recorded per quota window, so it cannot re-fire. */
   private dismissUsageAlert(key: string): void {
     const snap = this.store.getSnapshot()
     this.patch({ usageAlerts: snap.usageAlerts.filter((a) => a.key !== key) })
@@ -838,9 +843,6 @@ function saveIgnoredCandidates(ids: string[]): void {
     window.localStorage.setItem(IGNORED_CANDIDATES_STORE_KEY, JSON.stringify(ids.slice(0, 100)))
   } catch { /* private mode */ }
 }
-/** 用量提醒 toast 的自动收起时长：条件仍满足也收起（不会重弹，窗口内只提醒一次）。 */
-const ALERT_VISIBLE_MS = 10 * 60 * 1000
-
 /** 读持久化的提醒状态；不可用 / 损坏时回退空白状态（每窗口重新提醒一次也无妨）。 */
 function loadUsageAlertState(): UsageAlertState {
   try {
