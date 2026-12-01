@@ -20,6 +20,8 @@ import { computeUntrackedCandidates, type CandidatePlatform } from './onboarding
 import {
   DEEPSEEK_ACCOUNT_LABEL,
   DEEPSEEK_ACCOUNT_REF,
+  accountRetryFailure,
+  compactAccountFailure,
   fetchDeepSeekAccountItems,
   readDeepSeekAccountToken,
 } from './deepseek-account.ts'
@@ -575,12 +577,13 @@ export class QuotaController implements QuotaControllerFace {
       const message = error instanceof Error ? error.message : String(error)
       // 401 = 登录态失效，与「没配 key」是两码事，别让用户去翻凭证设置。
       if (/^HTTP 401/.test(message)) return fail('DeepSeek 账号登录已失效，请在 DSH 账号页重新登录')
-      if (!isTransientFailure(message)) return fail(message)
+      if (!isTransientFailure(message)) return fail(compactAccountFailure(message))
       await sleep(FETCH_RETRY_DELAY_MS)
       try {
         return ok(await read())
       } catch (retryError) {
-        return fail(retryError instanceof Error ? retryError.message : String(retryError))
+        // 保留首次的 5xx：只报重试超时会把「平台 502」这条最有用的线索吞掉。
+        return fail(accountRetryFailure(message, retryError instanceof Error ? retryError.message : String(retryError)))
       }
     }
   }

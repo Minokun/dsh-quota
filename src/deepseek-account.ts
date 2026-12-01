@@ -120,6 +120,38 @@ export function deepseekAccountItems(wallets: readonly AccountWallet[]): QuotaIt
 }
 
 /**
+ * 把一条失败信息压成卡片里放得下的样子：`HTTP 502` 的整页 openresty HTML
+ * 只保留状态码并注明是错误页；超时、JSON 业务错误等原样返回。
+ *
+ * 为什么需要：账号接口 5xx 时上游回的是 HTML 错误页（几百字节），原样塞进
+ * 卡片会把版面撑爆，也会盖掉「重试超时」这类同样重要的第二条原因。
+ * @param message - 原始错误信息。
+ * @returns 可读的失败原因。
+ */
+export function compactAccountFailure(message: string): string {
+  const status = /^HTTP\s+(\d{3})\b/.exec(message)
+  if (status === null) return message
+  const html = /<html|<!doctype/i.test(message) ? '（HTML 错误页）' : ''
+  return `HTTP ${status[1]}${html}`
+}
+
+/**
+ * 合并「首次失败」与「重试失败」。
+ *
+ * `deepseekAccountJob` 对 5xx 会当场重试一次；重试再失败时若只报重试的错误，
+ * 首次的 502 就被超时覆盖了——而「上游 502 → 重试超时」的先后顺序恰好是
+ * 判断「平台挂了还是我网断了」的关键。两条原因相同（如两次都 502）时去重。
+ * @param first - 首次失败原因。
+ * @param retry - 重试失败原因。
+ * @returns 合并后的失败原因。
+ */
+export function accountRetryFailure(first: string, retry: string): string {
+  const head = compactAccountFailure(first)
+  const tail = compactAccountFailure(retry)
+  return head === tail ? head : `${head}；重试：${tail}`
+}
+
+/**
  * Query the signed-in account's wallet with its grant token.
  * @param token - 账号 grant token（`x-dsh-auth-token`）。
  * @param signal - 超时/取消。
