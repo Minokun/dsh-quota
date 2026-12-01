@@ -128,6 +128,37 @@ test('classifyQuotaIssue categorizes 401, 403 Admin scope, 404 HTML, timeout, 42
   assert.equal(cMcp.severity, 'warn')
 })
 
+test('account wallet failures blame the platform API, not endpointOverrides', () => {
+  const html502 = 'HTTP 502 <html> <head><title>502 Bad Gateway</title></head> <body> <center><h1>502 Bad Gateway</h1></center> <hr><center>openresty</center> </body> </html>'
+  const account = classifyQuotaIssue({
+    id: 'deepseek#DEEPSEEK_ACCOUNT',
+    label: 'DeepSeek · 账号',
+    status: 'error',
+    message: html502,
+    keyRef: 'DEEPSEEK_ACCOUNT',
+  })
+  assert.equal(account.code, 'endpoint_unreachable')
+  assert.equal(account.severity, 'fail')
+  // The account endpoint is a hardcoded constant (no endpointOverrides entry,
+  // no alternate host): pointing at that escape hatch would dead-end the user.
+  assert.equal(/endpointOverrides/.test(account.actionZh), false)
+  assert.equal(/endpointOverrides/.test(account.actionEn), false)
+  assert.match(account.actionZh, /平台账号接口|服务端/)
+  assert.match(account.actionEn, /platform account API/i)
+
+  // API-key cards keep the migration hint — for them the override really exists.
+  const keyCard = classifyQuotaIssue({
+    id: 'kimi',
+    label: 'Kimi',
+    status: 'error',
+    message: html502,
+    keyRef: 'KIMI_CODING_API_KEY',
+  })
+  assert.equal(keyCard.code, 'endpoint_unreachable')
+  assert.match(keyCard.actionZh, /endpointOverrides/)
+  assert.match(keyCard.actionEn, /endpointOverrides/)
+})
+
 test('buildDiagnosticReport outputs PASS X / FAIL Y verdict on line 1 and zero raw secrets in markdown', () => {
   const report = buildDiagnosticReport(
     [

@@ -8,6 +8,8 @@
  * @module dsh-quota/diagnostics
  */
 
+import { DEEPSEEK_ACCOUNT_REF } from './platform-map.ts'
+
 export type DiagnosticCategory =
   | 'ok'
   | 'auth_expired'
@@ -188,6 +190,10 @@ export function classifyQuotaIssue(input: DiagnosticInput): DiagnosticEntry {
 
   // Endpoint unreachable / HTML response / 404 / DNS / timeout
   if (/\bHTTP\s*(404|502|503|504)\b|不是合法\s*JSON|<!doctype|<html|enotfound|econnrefused|econnreset|etimedout|fetch failed|timed?\s*out|aborterror|network/i.test(rawMsg)) {
+    // 登录态账号钱包卡查的是 platform.deepseek.com 的固定接口（与 DSH 账号页
+    // 同一个），没有 endpointOverrides 入口，也没有可迁移的备用域名；把这
+    // 类失败写成「换个域名」只会把用户引到死路，掩盖真正的原因（平台 5xx）。
+    const accountWallet = input.keyRef === DEEPSEEK_ACCOUNT_REF
     return {
       id: input.id,
       label: input.label,
@@ -195,8 +201,12 @@ export function classifyQuotaIssue(input: DiagnosticInput): DiagnosticEntry {
       code: 'endpoint_unreachable',
       severity: 'fail',
       ...(sanitized ? { sanitizedMessage: sanitized } : {}),
-      actionZh: '端点不可达或返回了非 JSON 页面：请检查网络连通性，或通过 endpointOverrides 覆盖迁移后的接口域名',
-      actionEn: 'Endpoint unreachable or returned non-JSON HTML: check network access or set endpointOverrides if the vendor migrated hosts',
+      actionZh: accountWallet
+        ? 'DeepSeek 平台账号接口服务端 5xx/超时（与 DSH 账号页同一接口，非本地凭证或配置问题）；插件会自动退避重试，稍后也可手点重试'
+        : '端点不可达或返回了非 JSON 页面：请检查网络连通性，或通过 endpointOverrides 覆盖迁移后的接口域名',
+      actionEn: accountWallet
+        ? 'DeepSeek platform account API (the same endpoint as the DSH account page) returned 5xx/timeout; not a local credential or config issue. dsh-quota backs off and retries automatically'
+        : 'Endpoint unreachable or returned non-JSON HTML: check network access or set endpointOverrides if the vendor migrated hosts',
     }
   }
 
