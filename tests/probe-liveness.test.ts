@@ -49,11 +49,13 @@ function fakeContext(): Context {
   } as unknown as Context
 }
 
-function baseConfig(): Config {
+function baseConfig(overrides: Partial<Config> = {}): Config {
   return {
     refreshedAt: '', refreshing: false, refreshOnBoot: false, refreshIntervalMinutes: 0,
     mcpPlatforms: [], httpPlatforms: [], loginFlows: [], providerOrder: [], providerKeyRefs: {},
-    history: {}, alertPercent: 85, currentModel: { provider: '', model: '', platform: '', summary: '' }, providers: [],
+    history: {}, alertPercent: 85, exposeAgentTool: false, endpointOverrides: {},
+    currentModel: { provider: '', model: '', platform: '', summary: '' }, providers: [],
+    ...overrides,
   }
 }
 
@@ -63,11 +65,18 @@ const ANTHROPIC_2: LlmProviderInfo = {
 }
 
 /** Stub fetch: only the Anthropic-protocol model list with the right key answers 200. */
-async function withAnthropicStub<T>(run: (controller: QuotaController) => Promise<T>): Promise<{ result: T; urls: string[] }> {
+async function withAnthropicStub<T>(
+  run: (controller: QuotaController) => Promise<T>,
+  configOverrides: Partial<Config> = {},
+): Promise<{ result: T; urls: string[] }> {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-quota-probe-'))
   const originalFetch = globalThis.fetch
   const originalHistoryFile = process.env.DSH_QUOTA_HISTORY_FILE
+  const originalAdminKey = process.env.ANTHROPIC_ADMIN_KEY
   process.env.DSH_QUOTA_HISTORY_FILE = join(dir, 'history.json')
+  // Isolate host ANTHROPIC_ADMIN_KEY so refresh() does not match anthropic-admin
+  // and suppress the probe#anthropic-2 liveness card via matchedRow().
+  delete process.env.ANTHROPIC_ADMIN_KEY
   const urls: string[] = []
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input)
@@ -77,13 +86,15 @@ async function withAnthropicStub<T>(run: (controller: QuotaController) => Promis
     return new Response(ok ? '{"data":[]}' : '', { status: ok ? 200 : 404 })
   }) as typeof fetch
   try {
-    const store = createStateStore({ config: baseConfig(), entryNs: 'quota', getSettingsForms: () => undefined, getLegacyScope: () => undefined })
+    const store = createStateStore({ config: baseConfig(configOverrides), entryNs: 'quota', getSettingsForms: () => undefined, getLegacyScope: () => undefined })
     const controller = new QuotaController(fakeContext(), store, () => fakeCredentials({ ANTHROPIC_API_KEY_2: 'sk-ant-2' }), () => [], () => undefined, () => [ANTHROPIC_2])
     return { result: await run(controller), urls }
   } finally {
     globalThis.fetch = originalFetch
     if (originalHistoryFile === undefined) delete process.env.DSH_QUOTA_HISTORY_FILE
     else process.env.DSH_QUOTA_HISTORY_FILE = originalHistoryFile
+    if (originalAdminKey === undefined) delete process.env.ANTHROPIC_ADMIN_KEY
+    else process.env.ANTHROPIC_ADMIN_KEY = originalAdminKey
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
@@ -102,4 +113,21 @@ test('probe: the Test button re-runs the liveness probe for a probe# card instea
   assert.equal(result.ok, true, result.message ?? '')
   const missing = await withAnthropicStub((c) => c.probe('probe#not-configured'))
   assert.equal(missing.result.ok, false)
+})
+
+test('probe: custom HTTP platform with id "probe" does not shadow probe# cards', async () => {
+  const { result, urls } = await withAnthropicStub(
+    (c) => c.probe('probe#anthropic-2'),
+    {
+      httpPlatforms: [{
+        id: 'probe',
+        label: 'Custom Probe',
+        endpoint: 'https://shadow.example.com',
+        keyRef: 'ANTHROPIC_API_KEY_2',
+        format: 'openai-billing',
+      }],
+    },
+  )
+  assert.equal(result.ok, true, result.message ?? '')
+  assert.deepEqual(urls, ['https://api.anthropic.com/v1/models'])
 })

@@ -1188,6 +1188,23 @@ export class QuotaController implements QuotaControllerFace {
         return { ok: false, ms: Date.now() - started, message: error instanceof Error ? error.message : String(error) }
       }
     }
+    // Liveness-only cards (`probe#<provider>`, a model provider with no quota
+    // row): re-run the same `/models` request the refresh made. Check before
+    // `direct` adapters so a custom HTTP platform with `id: 'probe'` cannot
+    // shadow `probe#*` cards.
+    if (platform.startsWith('probe#')) {
+      const lp = this.getProviders().find((p) => `probe#${p.id}` === platform)
+      if (!lp?.keyRef || !lp.baseURL) return { ok: false, ms: 0, message: '未找到该模型供应商的 baseURL 或凭证引用' }
+      const key = await resolveKey(this.getCredentials(), [lp.keyRef], [lp.keyRef])
+      if (!key) return { ok: false, ms: 0, message: '未找到 API key（DSH 凭证与环境变量均无）' }
+      const liveness = livenessRequest(lp.baseURL, key.value, lp.api)
+      try {
+        const resp = await fetch(liveness.url, { headers: liveness.headers, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) })
+        return resp.ok ? { ok: true, ms: Date.now() - started } : { ok: false, ms: Date.now() - started, message: `探测失败 HTTP ${resp.status}` }
+      } catch (error) {
+        return { ok: false, ms: Date.now() - started, message: error instanceof Error ? error.message : String(error) }
+      }
+    }
     // 多账号卡片 id 形如 `deepseek#DEEPSEEK_B_API_KEY`：按该行自己的引用探活，
     // 不能落回适配器的默认引用（那会测到另一张卡）。
     const [platformId, explicitRef] = platform.split('#')
@@ -1211,21 +1228,6 @@ export class QuotaController implements QuotaControllerFace {
         const endpointOverride = this.state().endpointOverrides?.[direct.id]
         await direct.fetch(key.value, AbortSignal.timeout(PROVIDER_TIMEOUT_MS), { endpointOverride })
         return { ok: true, ms: Date.now() - started }
-      } catch (error) {
-        return { ok: false, ms: Date.now() - started, message: error instanceof Error ? error.message : String(error) }
-      }
-    }
-    // Liveness-only cards (`probe#<provider>`, a model provider with no quota
-    // row): re-run the same `/models` request the refresh made.
-    if (platform.startsWith('probe#')) {
-      const lp = this.getProviders().find((p) => `probe#${p.id}` === platform)
-      if (!lp?.keyRef || !lp.baseURL) return { ok: false, ms: 0, message: '未找到该模型供应商的 baseURL 或凭证引用' }
-      const key = await resolveKey(this.getCredentials(), [lp.keyRef], [lp.keyRef])
-      if (!key) return { ok: false, ms: 0, message: '未找到 API key（DSH 凭证与环境变量均无）' }
-      const liveness = livenessRequest(lp.baseURL, key.value, lp.api)
-      try {
-        const resp = await fetch(liveness.url, { headers: liveness.headers, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) })
-        return resp.ok ? { ok: true, ms: Date.now() - started } : { ok: false, ms: Date.now() - started, message: `探测失败 HTTP ${resp.status}` }
       } catch (error) {
         return { ok: false, ms: Date.now() - started, message: error instanceof Error ? error.message : String(error) }
       }
