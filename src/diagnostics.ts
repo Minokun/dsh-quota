@@ -169,9 +169,16 @@ export function classifyQuotaIssue(input: DiagnosticInput): DiagnosticEntry {
     }
   }
 
-  // Auth expired / invalid key (HTTP 401 or login expired)
-  if (/\bHTTP\s*401\b|unauthorized|invalid[\s_-]*api[\s_-]*key|authentication|未登录|未授权|未认证|登录已?过期|token.*expired/i.test(rawMsg)) {
+  // Auth expired / invalid key (HTTP 401, or a vendor business code that means
+  // "we got your key and rejected it"). 智谱 returns HTTP 200 + code 1000 for
+  // every failure, so the HTTP-status regexes above can never catch it; its
+  // adapter now surfaces `身份验证失败（upstream code 1000）`, matched here.
+  if (/\bHTTP\s*401\b|unauthorized|invalid[\s_-]*api[\s_-]*key|authentication|未登录|未授权|未认证|登录已?过期|token.*expired|身份验证失败|认证失败|鉴权失败|upstream code 100[01]\b/i.test(rawMsg)) {
     const viaMcp = input.via === 'mcp'
+    // 智谱 Coding Plan：额度打满后上游会连 key 一起收回（配额接口与 chat
+    // 推理接口同时回 1000），此时「点测复核」只会拿同一把死 key 重放同一个
+    // 请求，永远修不好 —— 必须换 key。
+    const zai = baseId === 'zhipu' || baseId === 'zai'
     return {
       id: input.id,
       label: input.label,
@@ -181,10 +188,14 @@ export function classifyQuotaIssue(input: DiagnosticInput): DiagnosticEntry {
       ...(sanitized ? { sanitizedMessage: sanitized } : {}),
       actionZh: viaMcp
         ? '登录态已过期：点击卡片上的「去登录」完成续期后再点重试'
-        : '鉴权失败（HTTP 401）：API Key 已失效或填错（NewAPI 账户模式需填系统访问令牌而非 sk-*）',
+        : zai
+          ? '鉴权失败：这把智谱 API Key 已失效（常见于 Coding Plan 额度打满后被上游收回，或控制台里已删除/重置）。点「测」只会用同一把失效 key 重放，修不好。请到 open.bigmodel.cn 确认套餐窗口已重置后新建 API Key，替换 DSH 凭证里的 ZAI_CODING_CN_API_KEY'
+          : '鉴权失败（HTTP 401）：API Key 已失效或填错（NewAPI 账户模式需填系统访问令牌而非 sk-*）',
       actionEn: viaMcp
         ? 'Session expired: click "Sign in" on the card to renew cookies, then retry'
-        : 'Authentication failed (HTTP 401): API key is invalid or expired (newapi-account requires a system access token, not sk-*)',
+        : zai
+          ? 'Authentication failed: this Zhipu API key is no longer valid (typically revoked upstream once a Coding Plan window is exhausted, or deleted/rotated in the console). Clicking "Test" only replays the same dead key. Check the plan window at open.bigmodel.cn, then create a new API key and replace ZAI_CODING_CN_API_KEY'
+          : 'Authentication failed (HTTP 401): API key is invalid or expired (newapi-account requires a system access token, not sk-*)',
     }
   }
 

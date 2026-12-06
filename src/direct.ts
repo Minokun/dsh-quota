@@ -193,9 +193,28 @@ export type FormatParser = (body: unknown) => QuotaItem[]
  * meters credits instead of tokens — with the same usage/currentValue/
  * remaining fields, so both types map to the same rows.
  */
+/**
+ * 智谱业务错误码 → 面板可直接读懂的失败原因。
+ *
+ * 智谱所有失败都回 HTTP 200，靠 body 里的 `code` 区分，所以错误码本身就是
+ * 唯一线索：1000 是「key 送到上游但被判无效」（换 key / 登录态过期），1001
+ * 是「压根没带 Authorization」。若原样抛 `upstream code 1000`，diagnostics 的
+ * 鉴权正则认不出它，最终落进 unknown_error 兜底、让用户去点「测」复核 ——
+ * 而「测」只是拿同一把失效 key 重放同一个请求，永远修不好。
+ * 这里把 code 翻译成带鉴权关键词的措辞，让 classifyQuotaIssue 能正确归到
+ * auth_expired，从而给出「换 key」而不是「提交反馈」的指引。
+ */
+function zaiUpstreamError(code: number | undefined, msg: string | undefined): string {
+  const text = msg ?? 'unknown'
+  if (code === 1000) return `身份验证失败（upstream code 1000）: ${text}`
+  if (code === 1001) return `未携带 Authorization（upstream code 1001）: ${text}`
+  if (code === 1002) return `访问频率限制（upstream code 1002）: ${text}`
+  return `upstream code ${String(code)}: ${text}`
+}
+
 const zaiCoding: FormatParser = (body) => {
   const raw = body as Record<string, unknown>
-  if (num(raw.code) !== undefined && num(raw.code) !== 200) throw new Error(`upstream code ${String(raw.code)}: ${str(raw.msg) ?? 'unknown'}`)
+  if (num(raw.code) !== undefined && num(raw.code) !== 200) throw new Error(zaiUpstreamError(num(raw.code), str(raw.msg)))
   const data = (raw.data ?? raw) as Record<string, unknown>
   const limits = Array.isArray(data.limits) ? data.limits as Array<Record<string, unknown>> : []
   if (limits.length === 0) throw new Error('data.limits is empty')

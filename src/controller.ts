@@ -58,6 +58,10 @@ const MAX_PROVIDER_ORDER = 200
 
 /** 网络抖动/限流/5xx 值得当场重试一次；401/403 等鉴权错误重试无意义。 */
 function isTransientFailure(message: string): boolean {
+  // 供应商用 HTTP 200 + 业务码表达鉴权失败（智谱 code 1000/1001、限频 1002），
+  // 不会命中下面的 4xx 判断，会白白多打一次失效 key。鉴权类一律不重试；
+  // 限频（1002）仍算可重试。
+  if (/upstream code 100[01]\b|身份验证失败/i.test(message)) return false
   return !/^HTTP 4\d\d/.test(message) || /^HTTP (408|429)/.test(message)
 }
 

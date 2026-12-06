@@ -128,6 +128,47 @@ test('classifyQuotaIssue categorizes 401, 403 Admin scope, 404 HTML, timeout, 42
   assert.equal(cMcp.severity, 'warn')
 })
 
+test('zhipu business code 1000 classifies as auth failure and points at the key, not the Test button', () => {
+  // Regression: 智谱所有失败都回 HTTP 200 + body.code，鉴权失败是 1000。
+  // 旧实现抛 `upstream code 1000: 身份验证失败。`，诊断正则认不出 →
+  // 落进 unknown_error → 文案让用户「点测复核」，而「测」只会用同一把死 key
+  // 重放同一个请求，永远修不好（用户实测确认过这一点）。
+  const zhipu = classifyQuotaIssue({
+    id: 'zhipu',
+    label: '智谱 Coding Plan',
+    status: 'error',
+    message: '身份验证失败（upstream code 1000）: 身份验证失败。',
+    keyRef: 'ZAI_CODING_CN_API_KEY',
+  })
+  assert.equal(zhipu.code, 'auth_expired')
+  assert.equal(zhipu.severity, 'fail')
+  // 指引必须落在「换 key」上，且明确点出「测」无效
+  assert.match(zhipu.actionZh, /API Key 已失效|新建 API Key/)
+  assert.match(zhipu.actionZh, /ZAI_CODING_CN_API_KEY/)
+  assert.match(zhipu.actionZh, /测/)
+  assert.doesNotMatch(zhipu.actionZh, /提交反馈/)
+  assert.match(zhipu.actionEn, /no longer valid/i)
+  assert.doesNotMatch(zhipu.actionEn, /file an issue/i)
+
+  // Z.AI (international mirror) hits the same auth wall with the same code.
+  const zai = classifyQuotaIssue({
+    id: 'zai',
+    label: 'Z.AI Coding',
+    status: 'error',
+    message: 'upstream code 1000: 身份验证失败。',
+  })
+  assert.equal(zai.code, 'auth_expired')
+  assert.match(zai.actionZh, /API Key 已失效|新建 API Key/)
+
+  // A bare vendor message (no code) must not regress either.
+  const bare = classifyQuotaIssue({ id: 'zhipu', label: '智谱 Coding Plan', status: 'error', message: '身份验证失败。' })
+  assert.equal(bare.code, 'auth_expired')
+
+  // Missing Authorization (1001) is still auth failure, not an unreachable endpoint.
+  const noHeader = classifyQuotaIssue({ id: 'zhipu', label: '智谱 Coding Plan', status: 'error', message: '未携带 Authorization（upstream code 1001）: 无法进行身份验证。' })
+  assert.equal(noHeader.code, 'auth_expired')
+})
+
 test('account wallet failures blame the platform API, not endpointOverrides', () => {
   const html502 = 'HTTP 502 <html> <head><title>502 Bad Gateway</title></head> <body> <center><h1>502 Bad Gateway</h1></center> <hr><center>openresty</center> </body> </html>'
   const account = classifyQuotaIssue({

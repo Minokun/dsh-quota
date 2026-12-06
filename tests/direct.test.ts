@@ -278,3 +278,47 @@ test('minimax adapter still reports the 5h window when the weekly fields are abs
   assert.equal(snapshot.items[0]?.label, '5h 窗口')
   assert.equal(snapshot.items[0]?.percent, 35)
 })
+
+test('zai-coding surfaces code 1000 in auth wording so diagnostics can classify it', async () => {
+  // 智谱回 HTTP 200 + body.code=1000 表示「key 收到了但被判无效」。原样抛
+  // `upstream code 1000` 会让 diagnostics 落进 unknown_error 兜底、把用户
+  // 引到「点测复核」。适配器必须把这层语义翻译出来。
+  const zhipu = DIRECT_ADAPTERS.find((a) => a.id === 'zhipu')
+  assert.ok(zhipu, 'zhipu adapter is registered')
+  globalThis.fetch = (async (input) => {
+    const url = String(input)
+    // 附加余额行失败只是少几行，主行才是要断言的对象
+    return url.includes('query-customer-account-report')
+      ? jsonResponse({ code: 1000, msg: '身份验证失败。', success: false })
+      : jsonResponse({ code: 1000, msg: '身份验证失败。', success: false })
+  }) as typeof fetch
+
+  await assert.rejects(
+    () => zhipu.fetch('dead-key'),
+    (error: Error) => {
+      assert.match(error.message, /身份验证失败/)
+      assert.match(error.message, /upstream code 1000/)
+      return true
+    },
+  )
+})
+
+test('zai-coding still parses a healthy quota body unchanged', async () => {
+  const zhipu = DIRECT_ADAPTERS.find((a) => a.id === 'zhipu')
+  assert.ok(zhipu)
+  globalThis.fetch = (async (input) => String(input).includes('query-customer-account-report')
+    ? jsonResponse({ code: 200, data: { availableBalance: 96.53, totalSpendAmount: 12 } })
+    : jsonResponse({
+      code: 200,
+      data: {
+        limits: [
+          { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 42, currentValue: 42, usage: 100, nextResetTime: 1796446486692 },
+        ],
+      },
+    })) as typeof fetch
+
+  const snapshot = await zhipu.fetch('live-key')
+  assert.equal(snapshot.status, 'ok')
+  assert.ok(snapshot.items.some((i) => i.label.includes('5 小时窗口') && i.percent === 42))
+  assert.ok(snapshot.items.some((i) => i.label === '账户余额' && i.display === '¥96.53'))
+})
