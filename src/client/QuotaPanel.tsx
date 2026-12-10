@@ -19,7 +19,7 @@ import { moveItem, orderProviders, providerRowOf } from './panel-order.ts'
 import { alertCount, alertLines, providerAlertCount, providerAlertLines } from './alerts.ts'
 import { willResetBeforeEta, type UsageAlert } from './usage-alerts.ts'
 import { selectHeadlineWindow } from '../window-rank.ts'
-import { buildDiagnosticReport, classifyQuotaIssue, redactSecrets } from '../diagnostics.ts'
+import { buildDiagnosticReport, classifyQuotaIssue, isLoginStateFailure, redactSecrets } from '../diagnostics.ts'
 import { resolveEntryVisibility } from './dock-logic.ts'
 import { visibleSessionCwdOf, visibleSessionIdOf, sessionTokenUsageOf } from './session-model.ts'
 import { deriveSessionSpendView, sessionCardNote, sessionCardVisible, sessionUsageRows } from './session-card.ts'
@@ -953,7 +953,9 @@ export function QuotaPanel(props: QuotaPanelProps) {
                   )
                 })()}
                 {(() => {
-                  const loginish = p.status === 'error' && Boolean(p.message) && /未登录|未授权|未认证|401|登录|login|unauthorized/i.test(p.message ?? '')
+                  // 「去登录」只对重新登录能修好的失败显示；浏览器数据被系统拒绝
+                  // 读取时点了也没用（诊断提示会改指「完全磁盘访问」）。
+                  const loginish = p.status === 'error' && isLoginStateFailure(p.message)
                   if (!loginish || !state.loginFlows[p.id]) return null
                   return state.loginPending === p.id
                     ? <button type="button" className="dq-btn dq-btn--primary dq-login-btn" disabled={busy} onClick={() => { props.loginRetry(p.id) }}>{t('login.done')}</button>

@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { CustomHttpPlatform, ProviderSnapshot, QuotaItem } from './config.ts'
+import { zhipuSubscriptionItems } from './bigmodel-subscription.ts'
 
 export type VerificationTier = 'verified' | 'community'
 
@@ -614,17 +615,21 @@ function catalogFetch(entry: CatalogEntry): DirectAdapter['fetch'] {
   }
 }
 
-// ── 智谱：API key 能查的「账户余额」 ────────────────────────────────────────
+// ── 智谱：API key 能查的「账户余额」与「订阅有效期」 ─────────────────────────
 //
 // 智谱把控制台接口和自己的开放 API 混在同一个 /api/biz/* 命名空间下，但权限
-// 不一样（2026-10 实测，`ZAI_CODING_CN_API_KEY` 标准 API key）：
+// 不一样（2026-10 / 2026-12 实测，`ZAI_CODING_CN_API_KEY` 标准 API key）：
 //   - GET /api/biz/account/query-customer-account-report  → 200，余额/充值/赠送/
 //     累计消费/冻结；Bearer key 即可
+//   - GET /api/biz/subscription/list                      → 200，GLM Coding Pro
+//     等订阅的 productName/status/valid（与 bigmodel MCP 行同一个端点）
 //   - GET /api/biz/customer/accountSet、/api/biz/customer/getCustomerInfo → 403
 //     `APIKey not allow access`（控制台 JWT 专用，所以 MCP 那行才要登录态）
-// 也就是说「余额」完全不需要浏览器登录，一条 GET 就行。
+// 也就是说「余额」和「订阅有效期」都不需要浏览器登录，各一条 GET 就行——
+// MCP 行读不到浏览器登录态时，这两项信息在直连卡上照样有。
 
 const ZHIPU_ACCOUNT_REPORT_URL = 'https://open.bigmodel.cn/api/biz/account/query-customer-account-report'
+const ZHIPU_SUBSCRIPTION_URL = 'https://open.bigmodel.cn/api/biz/subscription/list?pageSize=9999&pageNum=1'
 
 /** CNY 金额：两位小数、去掉多余的 0（0 → ¥0、214.908478 → ¥214.91）。 */
 export function cny(v: number): string {
@@ -665,6 +670,22 @@ async function zhipuAccountRows(key: string, signal?: AbortSignal, opts?: { endp
   const resolved = resolveAdapterUrl(ZHIPU_ACCOUNT_REPORT_URL, overrideOrigin)
   const body = await getJson(resolved.url, { Authorization: `Bearer ${key}`, accept: 'application/json, text/plain, */*' }, signal, { strict: resolved.strict })
   return zhipuAccountItems(body)
+}
+
+/**
+ * 智谱订阅有效期行（GLM Coding Pro 的生效期）。与余额行一样是附加信息：
+ * 读取失败由 {@link withExtraItems} 静默跳过。
+ */
+async function zhipuSubscriptionRows(key: string, signal?: AbortSignal, opts?: { endpointOverride?: string }): Promise<QuotaItem[]> {
+  let overrideOrigin: string | undefined
+  if (opts?.endpointOverride?.trim()) {
+    const safe = assertPublicHttpsUrl(opts.endpointOverride)
+    overrideOrigin = new URL(safe).origin
+  }
+  // An origin-only override keeps the default URL's path and query string.
+  const resolved = resolveAdapterUrl(ZHIPU_SUBSCRIPTION_URL, overrideOrigin)
+  const body = await getJson(resolved.url, { Authorization: `Bearer ${key}`, accept: 'application/json, text/plain, */*' }, signal, { strict: resolved.strict })
+  return zhipuSubscriptionItems(body)
 }
 
 /**
@@ -964,9 +985,13 @@ const kimiPlanOf = (body: unknown): string | undefined => {
 export const DIRECT_ADAPTERS: DirectAdapter[] = [
   entry({ id: 'kimi', label: 'Kimi Code', keyRefs: ['KIMI_CODING_API_KEY', 'KIMI_API_KEY'], endpoint: 'https://api.kimi.com/coding/v1/usages', format: 'kimi-coding', verification: 'verified', planOf: kimiPlanOf }),
   entry({ id: 'deepseek', label: 'DeepSeek', keyRefs: ['DEEPSEEK_API_KEY'], endpoint: 'https://api.deepseek.com/user/balance', format: 'deepseek-balance', verification: 'verified' }),
-  // 配额窗口（Coding Plan）+ 账户余额/累计消费（标准 API key 同样可查）。
+  // 配额窗口（Coding Plan）+ 订阅有效期 + 账户余额/累计消费（标准 API key 同样
+  // 可查）。订阅行排在余额之前，与 bigmodel MCP 行的条目顺序一致。
   withExtraItems(
-    entry({ id: 'zhipu', label: '智谱 Coding Plan', keyRefs: ['ZAI_CODING_CN_API_KEY', 'ZHIPU_API_KEY', 'BIGMODEL_API_KEY', 'GLM_API_KEY'], endpoint: 'https://open.bigmodel.cn/api/monitor/usage/quota/limit', format: 'zai-coding', verification: 'verified', planOf: zaiPlanOf }),
+    withExtraItems(
+      entry({ id: 'zhipu', label: '智谱 Coding Plan', keyRefs: ['ZAI_CODING_CN_API_KEY', 'ZHIPU_API_KEY', 'BIGMODEL_API_KEY', 'GLM_API_KEY'], endpoint: 'https://open.bigmodel.cn/api/monitor/usage/quota/limit', format: 'zai-coding', verification: 'verified', planOf: zaiPlanOf }),
+      zhipuSubscriptionRows,
+    ),
     zhipuAccountRows,
   ),
 ]

@@ -26,6 +26,7 @@ import {
   readDeepSeekAccountToken,
 } from './deepseek-account.ts'
 import { burnInsight, itemKey, mergeHistory, recordSamples, spendInsight, type HistoryMap } from './insights.ts'
+import { dropCoveredBigmodelMcpRow } from './bigmodel-subscription.ts'
 import { historyFilePath, loadHistoryFile, saveHistoryFile } from './history-file.ts'
 import { MCP_ADAPTERS, customAdapter, runMcpAdapter, selectConfiguredAdapters, type McpAdapter } from './mcp.ts'
 import { fetchSubscriptionRows } from './subscription.ts'
@@ -881,6 +882,11 @@ export class QuotaController implements QuotaControllerFace {
           return Array.isArray(s.value) ? s.value : [s.value]
         })
         .filter((p) => p.status !== 'missing-mcp')
+
+      // 智谱 BigModel 的 MCP 行（读浏览器登录态）本轮失败、而它的订阅有效期与
+      // 余额已由 API-key 直连行给出时，这张失败行让位——否则它会一直挂着
+      // 「登录状态已过期 / 去登录」，可宿主没有磁盘权限时登录多少次都没用。
+      providers.splice(0, providers.length, ...dropCoveredBigmodelMcpRow(providers))
 
       // 订阅制平台（Claude Code / Codex OAuth）：与 DSH 模型配置无关，
       // 不走 activePlatformGate 门槛——本地有登录凭证就显示，无凭证整行

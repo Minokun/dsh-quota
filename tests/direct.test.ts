@@ -132,8 +132,12 @@ test('zhipu API key renders the standard-API balance without a console login', a
     { label: '账户余额', display: '¥0' },
     { label: '累计消费', display: '¥214.91' },
   ])
-  // 余额走的是标准 API key，不是控制台 JWT
-  assert.match(calls[1] ?? '', /query-customer-account-report Bearer test-key/)
+  // 余额与订阅有效期都走标准 API key，不是控制台 JWT（订阅请求排在余额之前）。
+  assert.deepEqual(calls, [
+    'https://open.bigmodel.cn/api/monitor/usage/quota/limit Bearer test-key',
+    'https://open.bigmodel.cn/api/biz/subscription/list?pageSize=9999&pageNum=1 Bearer test-key',
+    'https://open.bigmodel.cn/api/biz/account/query-customer-account-report Bearer test-key',
+  ])
 })
 
 test('zhipu keeps the quota rows when the balance endpoint is forbidden', async () => {
@@ -142,6 +146,64 @@ test('zhipu keeps the quota rows when the balance endpoint is forbidden', async 
     if (url.includes('/api/monitor/usage/quota/limit')) {
       return jsonResponse({ code: 200, data: { limits: [{ type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 40 }] } })
     }
+    return new Response('APIKey not allow access', { status: 403 })
+  }) as typeof fetch
+
+  const snapshot = await zhipu.fetch('test-key')
+  assert.equal(snapshot.status, 'ok')
+  assert.deepEqual(snapshot.items, [{ label: '5 小时窗口', used: undefined, limit: undefined, remaining: undefined, percent: 40, display: '已用 40%', resetAt: undefined }])
+})
+
+// ── 智谱：订阅有效期也走 API key（与 bigmodel MCP 行同一个端点） ──────────────
+
+test('zhipu shows the Coding Plan entitlement ahead of the balance, read with the API key', async () => {
+  // 订阅列表对标准 API key 开放（2026-12 实测），所以订阅有效期不依赖
+  // bigmodel MCP 的浏览器登录态——那玩意儿在宿主没有磁盘权限时永远续不上。
+  const calls: string[] = []
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input)
+    calls.push(`${url} ${String((init?.headers as Record<string, string> | undefined)?.Authorization)}`)
+    if (url.includes('/api/monitor/usage/quota/limit')) {
+      return jsonResponse({ code: 200, data: { limits: [{ type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 1 }] } })
+    }
+    if (url.includes('/api/biz/subscription/list')) {
+      return jsonResponse({
+        code: 200,
+        msg: '操作成功',
+        success: true,
+        data: [
+          { productName: 'GLM Coding Pro', status: 'VALID', valid: '2027-03-28 10:00:00-2028-03-28 10:00:00' },
+          { productName: 'GLM Coding Pro', status: 'VALID', valid: '2027-03-28 10:00:00-2027-04-28 10:00:00' },
+        ],
+      })
+    }
+    if (url.includes('/api/biz/account/query-customer-account-report')) {
+      return jsonResponse({ code: 200, data: { availableBalance: 96.53, totalSpendAmount: 218.38 } })
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  const snapshot = await zhipu.fetch('test-key')
+
+  assert.equal(snapshot.status, 'ok')
+  assert.deepEqual(snapshot.items, [
+    { label: '5 小时窗口', used: undefined, limit: undefined, remaining: undefined, percent: 1, display: '已用 1%', resetAt: undefined },
+    { label: 'GLM Coding Pro', display: '生效中 · 至 2028-03-28' },
+    { label: '账户余额', display: '¥96.53' },
+    { label: '累计消费', display: '¥218.38' },
+  ])
+  const subscription = calls.find((c) => c.includes('/api/biz/subscription/list')) ?? ''
+  assert.match(subscription, /^https:\/\/open\.bigmodel\.cn\/api\/biz\/subscription\/list\?pageSize=9999&pageNum=1 Bearer test-key$/)
+})
+
+test('zhipu skips the entitlement row without failing the card when the subscription call is refused', async () => {
+  globalThis.fetch = (async (input) => {
+    const url = String(input)
+    if (url.includes('/api/monitor/usage/quota/limit')) {
+      return jsonResponse({ code: 200, data: { limits: [{ type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 40 }] } })
+    }
+    // 没订阅 / 上游拒绝：既不出订阅行，也不能把整张卡变成 error。
+    if (url.includes('/api/biz/subscription/list')) return jsonResponse({ code: 1000, msg: '身份验证失败', data: null })
     return new Response('APIKey not allow access', { status: 403 })
   }) as typeof fetch
 

@@ -13,6 +13,7 @@ import { DEEPSEEK_ACCOUNT_REF } from './platform-map.ts'
 export type DiagnosticCategory =
   | 'ok'
   | 'auth_expired'
+  | 'browser_data_denied'
   | 'insufficient_scope'
   | 'endpoint_unreachable'
   | 'mcp_not_configured'
@@ -21,6 +22,38 @@ export type DiagnosticCategory =
   | 'unknown_error'
 
 export type DiagnosticSeverity = 'pass' | 'warn' | 'fail'
+
+/**
+ * bigmodel-mcp puts this marker at the head of its error when macOS refuses
+ * to let the host read the browser's cookie store (`EPERM` on the profile
+ * directory: the "App Data" privacy policy). Matched verbatim, never by prose.
+ */
+const BROWSER_DATA_DENIED = 'BROWSER_DATA_DENIED'
+
+/** Errors that mean "the login state is gone — signing in again fixes it". */
+const LOGIN_STATE = /未登录|未授权|未认证|401|登录|login|unauthorized/i
+
+/**
+ * Is this error the "browser data is off-limits" one (see
+ * {@link BROWSER_DATA_DENIED})? Such a failure mentions 登录 too, so every
+ * "is this a login problem?" check must ask this first.
+ * @param message - A provider row's error message.
+ * @returns True only for the marked error.
+ */
+export function isBrowserDataDenied(message: string | undefined): boolean {
+  return typeof message === 'string' && message.includes(BROWSER_DATA_DENIED)
+}
+
+/**
+ * Does this failure mean the user has to sign in again? False for
+ * {@link isBrowserDataDenied}: there the browser is already logged in and
+ * the OS blocks the cookie store, so a 去登录 button would be a dead end.
+ * @param message - A provider row's error message.
+ * @returns True for expired/missing-login errors that a re-login can fix.
+ */
+export function isLoginStateFailure(message: string | undefined): boolean {
+  return typeof message === 'string' && LOGIN_STATE.test(message) && !isBrowserDataDenied(message)
+}
 
 export interface DiagnosticInput {
   id: string
@@ -133,6 +166,23 @@ export function classifyQuotaIssue(input: DiagnosticInput): DiagnosticEntry {
       actionEn: isOd
         ? 'Sign in via vela CLI or Open Design desktop first; dsh-quota syncs the session automatically'
         : 'Configure the API key in DSH model settings or under "API Keys" below',
+    }
+  }
+
+  // Browser cookie store off-limits (macOS "App Data" policy without Full Disk
+  // Access). Checked before every auth/scope rule: the message quotes the
+  // upstream 登录状态已过期, which would otherwise be taken for "go log in
+  // again" — the one thing that cannot help here.
+  if (isBrowserDataDenied(rawMsg)) {
+    return {
+      id: input.id,
+      label: input.label,
+      ...(input.keyRef ? { keyRef: input.keyRef } : {}),
+      code: 'browser_data_denied',
+      severity: 'fail',
+      ...(sanitized ? { sanitizedMessage: sanitized } : {}),
+      actionZh: '读不到浏览器里的登录态：macOS 拒绝了本程序访问浏览器数据目录（不是没登录，反复重新登录无效）。请到「系统设置 → 隐私与安全性 → 完全磁盘访问」勾选启动它的应用（DeepSeek Harness）并重启；智谱额度与订阅有效期不受影响，仍由 API Key 直连行提供',
+      actionEn: 'Cannot read the browser login: macOS denies this process access to the browser data directory (not a login problem — signing in again will not help). Enable the launching app (DeepSeek Harness) under System Settings → Privacy & Security → Full Disk Access and restart it; Zhipu quota and subscription dates keep working through the API-key row',
     }
   }
 

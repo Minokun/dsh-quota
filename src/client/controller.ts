@@ -12,6 +12,7 @@ import { browserLang, translate, type Lang } from './locale.ts'
 import { trendValues } from './sparkline.ts'
 import { createUsageAlertState, deserializeUsageAlertState, evaluateUsageAlerts, mergeUsageToasts, serializeUsageAlertState, type UsageAlert, type UsageAlertState } from './usage-alerts.ts'
 import { formatProviderSummary } from '../window-rank.ts'
+import { isLoginStateFailure } from '../diagnostics.ts'
 import { nextDisplayMode, parseDisplayMode, type EntryDisplayMode } from './dock-logic.ts'
 
 /** One item row as rendered by the panel. */
@@ -299,9 +300,6 @@ const API_PREFIX = '/plugins/dsh-quota/api'
 const AUTO_REFRESH_STALE_MS = 5 * 60 * 1000
 
 /** Drives the panel off the plugin's HTTP API. */
-/** 登录态失效的错误特征。 */
-const LOGINISH = /未登录|未授权|未认证|401|登录|login|unauthorized/i
-
 export class QuotaPanelController {
   private readonly store: SnapshotStore<QuotaPanelState>
   private modelDirs: ModelDirectoriesLike | undefined
@@ -522,8 +520,10 @@ export class QuotaPanelController {
     for (const p of providers) {
       if (p.status === 'ok') this.dismissedAlerts.delete(p.id) // 恢复后清除忽略记录
     }
+    // 只有「重新登录能修好」的失败才提醒去登录：浏览器数据被系统拒绝读取
+    // （isBrowserDataDenied）时浏览器里本来就已登录，提醒只会把用户支去白忙。
     const loginAlerts = providers
-      .filter((p) => p.status === 'error' && p.message && LOGINISH.test(p.message) && flows[p.id] && !this.dismissedAlerts.has(p.id))
+      .filter((p) => p.status === 'error' && isLoginStateFailure(p.message) && flows[p.id] && !this.dismissedAlerts.has(p.id))
       .map((p) => ({ id: p.id, label: p.label }))
     this.patch({ loginAlerts })
   }

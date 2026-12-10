@@ -8,6 +8,7 @@
 
 import type { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import type { ProviderSnapshot, QuotaItem } from './config.ts'
+import { BIGMODEL_MCP_ID, bigmodelSubscriptionItems } from './bigmodel-subscription.ts'
 
 /** Thin wrapper over ctx.tools.execute for one MCP tool. */
 export type ToolExec = (name: string, args?: Record<string, unknown>) => Promise<unknown>
@@ -214,42 +215,8 @@ function moneyItem(obj: unknown, label: string, keys: string[]): QuotaItem | nul
 
 // ── BigModel (智谱开放平台账户) ───────────────────────────────────────────────
 
-/**
- * Coding-plan entitlement for the BigModel account row: `valid` is the console's
- * `"<start> - <end>"` span string, so keep the latest end date per product.
- * Returns nothing when the account holds no subscription.
- */
-function bigmodelSubscriptions(value: unknown): QuotaItem[] {
-  const seen = new Map<string, { end?: string; status?: string }>()
-  for (const row of walk(value, (v) => {
-    if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
-    const o = v as Record<string, unknown>
-    return typeof o.productName === 'string' && o.valid !== undefined
-  }) as Array<Record<string, unknown>>) {
-    const name = str(row.productName) ?? '订阅'
-    const span = str(row.valid) ?? ''
-    // `valid` looks like "2027-03-28 10:00:00-2028-03-28 10:00:00": the last
-    // date in the span is the end of the paid period.
-    const dates = span.match(/\d{4}-\d{2}-\d{2}/g) ?? []
-    const end = dates.length >= 2 ? dates[dates.length - 1] : undefined
-    const prev = seen.get(name)
-    if (!prev || (end !== undefined && (prev.end === undefined || end > prev.end))) {
-      seen.set(name, { end, status: str(row.status) })
-    }
-  }
-  const items: QuotaItem[] = []
-  for (const [name, { end, status }] of seen) {
-    const active = status === undefined || /VALID|生效/i.test(status)
-    items.push({
-      label: name,
-      display: active ? (end ? `生效中 · 至 ${end}` : '生效中') : `已结束${end ? ` · 原至 ${end}` : ''}`,
-    })
-  }
-  return items
-}
-
 const bigmodel: McpAdapter = {
-  id: 'bigmodel',
+  id: BIGMODEL_MCP_ID,
   label: '智谱 BigModel',
   calls: [
     // Subscription entitlement first: it is the informative row, the balance
@@ -261,7 +228,14 @@ const bigmodel: McpAdapter = {
     const items: QuotaItem[] = []
     for (const { name, value } of results) {
       if (name.endsWith('bm_subscription_list')) {
-        items.push(...bigmodelSubscriptions(value))
+        // 与直连行共用同一份解析（见 bigmodel-subscription.ts）：两条路
+        // 读的是同一个端点，条目文案必须一模一样，失败行才知道自己已被覆盖。
+        const rows = walk(value, (v) => {
+          if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+          const o = v as Record<string, unknown>
+          return typeof o.productName === 'string' && o.valid !== undefined
+        }) as Record<string, unknown>[]
+        items.push(...bigmodelSubscriptionItems(rows))
         continue
       }
       const info = walk(value, (v) => {
