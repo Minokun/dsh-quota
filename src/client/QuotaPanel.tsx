@@ -28,6 +28,7 @@ import { billingLine } from './billing-line.ts'
 import { cardSpeedsOf, speedTone, type CardSpeedView } from './speed-line.ts'
 import { sparklinePoints } from './sparkline.ts'
 import { translate, type LocaleKey, type TFn } from './locale.ts'
+import { clampPillPos, readPillViewport, type PillPos, type PillViewport } from './floater-geometry.ts'
 
 /** Props the renderer binds for the quota panel. */
 export type QuotaPanelProps = PropsRuntime<'shell.overlay'> & InjectFace<QuotaPanelFace>
@@ -36,36 +37,6 @@ export type QuotaPanelProps = PropsRuntime<'shell.overlay'> & InjectFace<QuotaPa
 const POS_KEY = 'dsh-quota:pill-pos'
 /** Pointer travel below this many px still counts as a click, not a drag. */
 const DRAG_THRESHOLD_PX = 5
-/** Viewport margin kept around the pill while dragging/clamping. */
-const POS_MARGIN = 4
-
-/**
- * Pill top-left plus its measured size. The size lets both anchor modes
- * (left/top when the panel drops below, right/bottom when it rises above)
- * keep the pill pinned at the exact same spot while dragging.
- */
-interface PillPos { x: number; y: number; w: number; h: number }
-
-/**
- * Keep the pill fully inside the viewport. Positions are rounded to whole
- * pixels: drag coordinates and `getBoundingClientRect()` are fractional, and
- * a floating widget parked on a half pixel gets composited with subpixel
- * offsets, which makes the small ring look blurry. Rounding is the only
- * change here — the widget's size and shape stay exactly as designed.
- */
-function clampPillPos(p: PillPos): PillPos {
-  const vw = window.innerWidth
-  const vh = window.innerHeight
-  const w = Math.round(p.w)
-  const h = Math.round(p.h)
-  return {
-    w,
-    h,
-    x: Math.round(Math.min(Math.max(p.x, POS_MARGIN), Math.max(POS_MARGIN, vw - w - POS_MARGIN))),
-    y: Math.round(Math.min(Math.max(p.y, POS_MARGIN), Math.max(POS_MARGIN, vh - h - POS_MARGIN))),
-  }
-}
-
 /** Read the stored pill position; a missing/corrupt entry falls back to the default corner. */
 function loadPillPos(): PillPos | null {
   try {
@@ -73,7 +44,7 @@ function loadPillPos(): PillPos | null {
     if (!raw) return null
     const p = JSON.parse(raw) as Partial<PillPos>
     if (typeof p.x === 'number' && typeof p.y === 'number') {
-      return clampPillPos({ x: p.x, y: p.y, w: p.w ?? 160, h: p.h ?? 36 })
+      return clampPillPos({ x: p.x, y: p.y, w: p.w ?? 160, h: p.h ?? 36 }, readPillViewport())
     }
   } catch { /* corrupted entry — fall back to the default corner */ }
   return null
@@ -355,6 +326,7 @@ export function QuotaPanel(props: QuotaPanelProps) {
     startY: number
     base: PillPos
     latest: PillPos
+    viewport: PillViewport
     moved: boolean
   } | null>(null)
   /** Drag end still fires a click on the pill — swallow exactly one. */
@@ -366,7 +338,8 @@ export function QuotaPanel(props: QuotaPanelProps) {
     const measure = (): void => {
       const rect = pillRef.current?.getBoundingClientRect()
       if (!rect) return
-      setPos((p) => (p ? clampPillPos({ x: rect.left, y: rect.top, w: rect.width, h: rect.height }) : p))
+      const viewport = readPillViewport()
+      setPos((p) => (p ? clampPillPos({ x: rect.left, y: rect.top, w: rect.width, h: rect.height }, viewport) : p))
     }
     measure()
     window.addEventListener('resize', measure)
@@ -377,7 +350,7 @@ export function QuotaPanel(props: QuotaPanelProps) {
     if (e.button !== 0) return
     const rect = e.currentTarget.getBoundingClientRect()
     const base: PillPos = { x: rect.left, y: rect.top, w: rect.width, h: rect.height }
-    dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, base, latest: base, moved: false }
+    dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, base, latest: base, viewport: readPillViewport(), moved: false }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
 
@@ -389,7 +362,7 @@ export function QuotaPanel(props: QuotaPanelProps) {
     if (!d.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return
     d.moved = true
     setDragging(true)
-    const next = clampPillPos({ ...d.base, x: d.base.x + dx, y: d.base.y + dy })
+    const next = clampPillPos({ ...d.base, x: d.base.x + dx, y: d.base.y + dy }, d.viewport)
     d.latest = next
     setPos(next)
   }
